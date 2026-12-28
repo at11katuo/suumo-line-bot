@@ -1,5 +1,5 @@
 """
-一覧の取得 → 正規化 → 絞り込み → 詳細ページの取得、までを通しで行う。
+一覧の取得 → 正規化 → 絞り込み → 詳細ページの取得 → 土地値の判定、までを通しで行う。
 
     python -m kodate.collect             # 保存しない。詳細ページは3件だけ試す
     python -m kodate.collect --write     # kodate.db に保存する。未取得の詳細をすべて取る
@@ -19,7 +19,7 @@ import requests
 
 from detail_fetcher import _build_label_map
 from kodate import store
-from kodate.evaluator_kodate import passes_numeric_criteria
+from kodate.evaluator_kodate import PASS, Evaluation, evaluate
 from kodate.land_price import get_land_prices
 from kodate.normalize import KodateListing, add_detail, normalize_list_item
 from kodate.suumo_kodate import CityResult, scrape_all
@@ -34,8 +34,9 @@ DRY_RUN_DETAILS = 3
 class Collected:
     city_results: list[CityResult]
     listings: list[KodateListing]      # 一覧の全掲載
-    candidates: list[KodateListing]    # 数値条件を満たし、詳細も取得できた物件
-    pending: list[KodateListing]       # 数値条件を満たすが、詳細をまだ取れていない物件
+    candidates: list[KodateListing]    # 一覧の値で条件を満たし、詳細も取得できた物件
+    pending: list[KodateListing]       # 一覧の値で条件を満たすが、詳細をまだ取れていない物件
+    evaluations: dict[str, Evaluation]  # url → 判定。pending は判定保留なので含まない
 
 
 def collect(
@@ -49,7 +50,9 @@ def collect(
         store.save_list_items(listings, datetime.now(), db_path)
 
     prices_by_city = {p.city_name: p for p in prices.values()}
-    matched = [x for x in listings if passes_numeric_criteria(x, prices_by_city[x.city])]
+    # 毎回全件を判定し直すので、値下げや公示地価の更新で合格に変わった物件も拾える
+    evaluations = {x.url: evaluate(x, prices_by_city[x.city]) for x in listings}
+    matched = [x for x in listings if evaluations[x.url].verdict == PASS]
     known = store.load_detailed(db_path)
     limit = DRY_RUN_DETAILS if dry_run else MAX_DETAILS_PER_RUN
 
@@ -72,12 +75,19 @@ def collect(
             # 途中で止まっても取得済みの分が残るよう、1件ごとに保存する
             store.save_detail(detailed, datetime.now(), db_path)
         candidates.append(detailed)
-    return Collected(city_results, listings, candidates, pending)
+
+    # 詳細ページの記載（道路部分の面積）を反映して判定し直す
+    evaluations.update({x.url: evaluate(x, prices_by_city[x.city]) for x in candidates})
+    for x in pending:
+        del evaluations[x.url]
+    if not dry_run:
+        store.save_evaluations(evaluations.values(), datetime.now(), db_path)
+    return Collected(city_results, listings, candidates, pending, evaluations)
 
 
 def _with_known_detail(listing: KodateListing, known: KodateListing) -> KodateListing:
     """価格などは今回の一覧の値を使い、詳細ページの項目だけ保存済みの値を使う。"""
-    return replace(listing, **{c: getattr(known, c) for c in store._DETAIL_COLUMNS})
+    return replace(listing, **{c: getattr(known, c) for c in store.DETAIL_COLUMNS})
 
 
 def _fetch_detail(listing: KodateListing) -> Optional[KodateListing]:
@@ -104,11 +114,17 @@ def main() -> None:
         for problem in r.problems:
             print(f"[警告] {r.city_name}: {problem}")
     for x in result.candidates:
-        print(f"\n{x.city}{x.oaza} {x.price_man}万円 土地{x.land_area}㎡ 建物{x.building_area}㎡ 築{x.built_ym}\n"
+        e = result.evaluations[x.url]
+        print(f"\n[{e.verdict}] {x.city}{x.oaza} {x.price_man}万円 土地{x.land_area}㎡ 築{x.built_ym}\n"
               f"  {x.url}\n"
-              f"  建ぺい率{x.bcr} 容積率{x.far} / {x.zoning} / {x.land_right} / {x.structure} / 道路: {x.road_access}\n"
-              f"  {(x.remarks or '備考なし').replace(chr(10), chr(10) + '  ')}")
-    print(f"\n一覧{len(result.listings)}件 / 数値条件を満たし詳細取得済み{len(result.candidates)}件 / "
+              f"  土地値 {e.land_value_min}〜{e.land_value_max}万円 / 比率 {e.land_ratio:.2f} / {e.price_source}\n"
+              f"  {x.land_right} / 道路: {x.road_access}")
+        if e.area_note:
+            print(f"  面積から差し引き → {e.land_area_used}㎡（根拠: {e.area_note}）")
+        if e.fail_reasons:
+            print(f"  不合格: {'、'.join(e.fail_reasons)}")
+    passed = sum(result.evaluations[x.url].verdict == PASS for x in result.candidates)
+    print(f"\n一覧{len(result.listings)}件 / 詳細取得済み{len(result.candidates)}件（うち合格{passed}件） / "
           f"詳細未取得{len(result.pending)}件" + ("" if args.write else "\n[dry_run] DBには保存していません"))
 
 

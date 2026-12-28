@@ -10,7 +10,6 @@ from bs4 import BeautifulSoup
 from kodate import collect as cl
 from kodate import normalize as n
 from kodate import store
-from kodate.evaluator_kodate import land_ratio, passes_numeric_criteria
 from kodate.land_price import CityLandPrices, LandPoint
 from kodate.suumo_kodate import CityResult, RawListing
 
@@ -85,16 +84,6 @@ def test_parse_bcr_far(text, expected):
 def test_missing_detail_values_stay_none():
     x = n.add_detail(n.normalize_list_item(YANOKUCHI), {"土地の権利形態ヒント": "-", "その他制限事項": "－"})
     assert (x.land_right, x.bcr, x.zoning, x.remarks) == (None, None, None, None)
-
-
-def test_numeric_criteria():
-    x = n.normalize_list_item(YANOKUCHI)
-    assert land_ratio(x, _prices()) == pytest.approx(0.6975, abs=1e-4)
-    assert passes_numeric_criteria(x, _prices())
-    assert not passes_numeric_criteria(x, _prices(price=240000))
-    for change in ({"price_man": None}, {"land_area": None}, {"land_area": 99.9},
-                   {"price_man": 3999}, {"price_man": 5301}):
-        assert not passes_numeric_criteria(n.replace(x, **change), _prices(price=900000))
 
 
 # ---- 保存 ----
@@ -172,3 +161,26 @@ def test_failed_detail_is_retried_next_run(world, tmp_path, failure):
     assert len(_collect(tmp_path, dry_run=False).pending) == 1
     world.detail = YANOKUCHI_LABELS
     assert len(_collect(tmp_path, dry_run=False).candidates) == 1
+
+
+def test_road_area_found_in_detail_overrides_list_verdict(world, tmp_path):
+    world.detail = {**YANOKUCHI_LABELS, "私道負担・道路ヒント": "協定部分20m2含"}
+    result = _collect(tmp_path, dry_run=False)
+    assert result.evaluations[URL].verdict == "fail"
+    with sqlite3.connect(tmp_path / "k.db") as conn:
+        row = conn.execute("SELECT verdict, land_area_used, area_note, fail_reasons, price_source "
+                           "FROM kodate_evaluations").fetchone()
+    assert row == ("fail", 95.21, "協定部分20m2含",
+                   '["土地95.21㎡ < 100㎡", "土地値比率0.576 < 0.60"]', "oaza:矢野口(n=1)")
+
+
+def test_pending_listing_is_not_evaluated(world, tmp_path):
+    world.detail = requests.ConnectionError("down")
+    assert _collect(tmp_path, dry_run=False).evaluations == {}
+
+
+def test_rejected_listing_is_reevaluated_after_price_drop(world, tmp_path):
+    world.raws = [_raw(1, price="5790万円")]
+    assert _collect(tmp_path, dry_run=False).evaluations["https://suumo.jp/nc_1/"].verdict == "fail"
+    world.raws = [_raw(1, price="4790万円")]
+    assert _collect(tmp_path, dry_run=False).evaluations["https://suumo.jp/nc_1/"].verdict == "pass"

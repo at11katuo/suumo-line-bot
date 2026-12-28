@@ -1,7 +1,8 @@
-"""kodate.db の kodate_listings テーブルの読み書き。"""
+"""kodate.db の物件（kodate_listings）と判定結果（kodate_evaluations）の読み書き。"""
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import closing
 from dataclasses import asdict, fields
@@ -10,11 +11,12 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 from kodate.config import DB_PATH
+from kodate.evaluator_kodate import Evaluation
 from kodate.normalize import KodateListing
 
-_DETAIL_COLUMNS = ("structure", "bcr", "far", "zoning", "land_right", "road_access", "remarks")
+DETAIL_COLUMNS = ("structure", "bcr", "far", "zoning", "land_right", "road_access", "remarks")
 _LIST_COLUMNS = tuple(
-    f.name for f in fields(KodateListing) if f.name not in ("url", *_DETAIL_COLUMNS)
+    f.name for f in fields(KodateListing) if f.name not in ("url", *DETAIL_COLUMNS)
 )
 
 
@@ -46,6 +48,22 @@ def _connect(db_path: Optional[Path]) -> sqlite3.Connection:
             detail_fetched_at TEXT       -- 詳細ページを取得できた日時。未取得なら NULL
         )
     """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS kodate_evaluations (
+            url               TEXT PRIMARY KEY,
+            land_area_used    REAL,      -- 判定に使った土地面積（㎡、道路部分を差引後）
+            area_note         TEXT,      -- 差し引いた根拠の原文
+            land_value_min    INTEGER,   -- 万円
+            land_value_max    INTEGER,   -- 万円
+            land_ratio        REAL,
+            price_min_per_sqm INTEGER,   -- 円/㎡
+            price_max_per_sqm INTEGER,
+            price_source      TEXT,      -- 'oaza:矢野口(n=4)' / 'city_fallback:稲城市(n=26)'
+            verdict           TEXT,      -- 'pass' / 'fail'
+            fail_reasons      TEXT,      -- JSON配列
+            evaluated_at      TEXT
+        )
+    """)
     return conn
 
 
@@ -71,11 +89,11 @@ def save_list_items(
 def save_detail(listing: KodateListing, now: datetime, db_path: Optional[Path] = None) -> None:
     """詳細ページの項目を、一覧の項目が保存済みの行に書く。"""
     values = asdict(listing)
-    assignments = ", ".join(f"{c} = ?" for c in (*_DETAIL_COLUMNS, "detail_fetched_at"))
+    assignments = ", ".join(f"{c} = ?" for c in (*DETAIL_COLUMNS, "detail_fetched_at"))
     with closing(_connect(db_path)) as conn, conn:
         cursor = conn.execute(
             f"UPDATE kodate_listings SET {assignments} WHERE url = ?",
-            (*(values[c] for c in _DETAIL_COLUMNS), now.isoformat(timespec="seconds"), listing.url),
+            (*(values[c] for c in DETAIL_COLUMNS), now.isoformat(timespec="seconds"), listing.url),
         )
         if cursor.rowcount != 1:
             raise ValueError(f"一覧が未保存の物件です: {listing.url}")
@@ -91,3 +109,21 @@ def load_detailed(db_path: Optional[Path] = None) -> dict[str, KodateListing]:
             f"SELECT {', '.join(names)} FROM kodate_listings WHERE detail_fetched_at IS NOT NULL"
         ).fetchall()
     return {row["url"]: KodateListing(**dict(row)) for row in rows}
+
+
+def save_evaluations(
+    evaluations: Iterable[Evaluation], now: datetime, db_path: Optional[Path] = None,
+) -> None:
+    """判定結果を上書き保存する（1物件1行）。"""
+    columns = [f.name for f in fields(Evaluation)]
+    stamp = now.isoformat(timespec="seconds")
+    rows = []
+    for e in evaluations:
+        values = {**asdict(e), "fail_reasons": json.dumps(e.fail_reasons, ensure_ascii=False)}
+        rows.append((*(values[c] for c in columns), stamp))
+    with closing(_connect(db_path)) as conn, conn:
+        conn.executemany(
+            f"INSERT OR REPLACE INTO kodate_evaluations ({', '.join(columns)}, evaluated_at) "
+            f"VALUES ({', '.join('?' * (len(columns) + 1))})",
+            rows,
+        )
