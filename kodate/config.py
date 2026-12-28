@@ -30,3 +30,9 @@ PRICE_MIN_MAN = 4_000
 PRICE_MAX_MAN = 5_300
 MIN_LAND_AREA_SQM = 100.0
 MIN_LAND_RATIO = 0.60
+
+# 20年後の概算の前提。通知文に必ず併記する。
+LOAN_RATE = 0.015          # 年利（2026年12月の変動金利の目安）
+LOAN_YEARS = 35            # 元利均等・価格の全額を借入
+HOLD_YEARS = 20
+SELLING_COST_RATE = 0.033  # 売却時の仲介手数料

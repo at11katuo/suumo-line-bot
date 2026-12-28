@@ -29,13 +29,13 @@ def _excluded(**kw):
 
 def test_clean_listing_has_no_findings():
     assert _flags() == {} and _excluded() == {}
-    assert evaluate(BASE, PRICES).verdict == "pass"
+    assert evaluate([BASE], PRICES).verdict == "pass"
 
 
 def test_yanokuchi_flags_scenic_district_with_evidence():
     x = replace(BASE, remarks="土地面積: 115.21m2（34.85坪）（登記）\n"
                               "その他制限事項: 建築基準法第22条区域、風致地区")
-    e = evaluate(x, PRICES)
+    e = evaluate([x], PRICES)
     assert e.verdict == "needs_check"
     assert [(f.label, f.evidence) for f in e.flags] == [("風致地区", "風致地区")]
 
@@ -43,7 +43,7 @@ def test_yanokuchi_flags_scenic_district_with_evidence():
 @pytest.mark.parametrize("right", ["借地権", "定期借地権", "賃借権", "所有権、一部借地権", "地上権"])
 def test_leasehold_is_excluded(right):
     assert _excluded(land_right=right) == {"借地権": right}
-    assert evaluate(replace(BASE, land_right=right), PRICES).verdict == "fail"
+    assert evaluate([replace(BASE, land_right=right)], PRICES).verdict == "fail"
 
 
 def test_unknown_or_unusual_right_is_flagged_not_excluded():
@@ -59,7 +59,7 @@ def test_unknown_or_unusual_right_is_flagged_not_excluded():
 ])
 def test_rebuild_prohibited_is_excluded(kw):
     assert "再建築不可" in _excluded(**kw)
-    assert "再建築" in evaluate(replace(BASE, **kw), PRICES).fail_reasons[0]
+    assert "再建築" in evaluate([replace(BASE, **kw)], PRICES).fail_reasons[0]
 
 
 def test_rebuildable_is_not_excluded():

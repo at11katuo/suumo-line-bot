@@ -12,6 +12,7 @@ from typing import Iterable, Optional
 
 from kodate.config import DB_PATH
 from kodate.evaluator_kodate import Evaluation
+from kodate.house import House
 from kodate.normalize import KodateListing
 
 DETAIL_COLUMNS = ("structure", "bcr", "far", "zoning", "land_right", "road_access", "remarks")
@@ -51,6 +52,8 @@ def _connect(db_path: Optional[Path]) -> sqlite3.Connection:
     conn.execute("""
         CREATE TABLE IF NOT EXISTS kodate_evaluations (
             url               TEXT PRIMARY KEY,
+            house_key         TEXT,      -- 同じ家の掲載で共通
+            price_man         INTEGER,   -- 判定に使った価格（掲載の中で最安）
             land_area_used    REAL,      -- 判定に使った土地面積（㎡、道路部分を差引後）
             area_note         TEXT,      -- 差し引いた根拠の原文
             land_value_min    INTEGER,   -- 万円
@@ -59,10 +62,19 @@ def _connect(db_path: Optional[Path]) -> sqlite3.Connection:
             price_min_per_sqm INTEGER,   -- 円/㎡
             price_max_per_sqm INTEGER,
             price_source      TEXT,      -- 'oaza:矢野口(n=4)' / 'city_fallback:稲城市(n=26)'
+            price_points      INTEGER,
+            price_year        INTEGER,
+            price_is_fallback INTEGER,
             verdict           TEXT,      -- 'pass' / 'needs_check' / 'fail'
             fail_reasons      TEXT,      -- JSON配列
             flags             TEXT,      -- JSON配列。{label, evidence}
             evaluated_at      TEXT
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS kodate_notifications (
+            notify_key  TEXT PRIMARY KEY,   -- 家 + 判定種別 + 価格
+            notified_at TEXT
         )
     """)
     return conn
@@ -113,20 +125,37 @@ def load_detailed(db_path: Optional[Path] = None) -> dict[str, KodateListing]:
 
 
 def save_evaluations(
-    evaluations: Iterable[Evaluation], now: datetime, db_path: Optional[Path] = None,
+    houses: Iterable[House], now: datetime, db_path: Optional[Path] = None,
 ) -> None:
-    """判定結果を上書き保存する（1物件1行）。"""
+    """判定結果を上書き保存する。1掲載1行で、同じ家の掲載には同じ結果が入る。"""
     columns = [f.name for f in fields(Evaluation)]
     stamp = now.isoformat(timespec="seconds")
     rows = []
-    for e in evaluations:
-        values = asdict(e)
+    for house in houses:
+        values = asdict(house.evaluation)
         for column in ("fail_reasons", "flags"):
             values[column] = json.dumps(values[column], ensure_ascii=False)
-        rows.append((*(values[c] for c in columns), stamp))
+        rows += [(ad.url, house.key, *(values[c] for c in columns), stamp) for ad in house.ads]
     with closing(_connect(db_path)) as conn, conn:
         conn.executemany(
-            f"INSERT OR REPLACE INTO kodate_evaluations ({', '.join(columns)}, evaluated_at) "
-            f"VALUES ({', '.join('?' * (len(columns) + 1))})",
+            f"INSERT OR REPLACE INTO kodate_evaluations "
+            f"(url, house_key, {', '.join(columns)}, evaluated_at) "
+            f"VALUES ({', '.join('?' * (len(columns) + 3))})",
             rows,
+        )
+
+
+def load_notified_keys(db_path: Optional[Path] = None) -> set[str]:
+    if not (db_path or DB_PATH).exists():
+        return set()
+    with closing(_connect(db_path)) as conn:
+        return {row[0] for row in conn.execute("SELECT notify_key FROM kodate_notifications")}
+
+
+def mark_notified(keys: Iterable[str], now: datetime, db_path: Optional[Path] = None) -> None:
+    """通知済みとして記録する。LINEの送信が成功した後にだけ呼ぶこと。"""
+    stamp = now.isoformat(timespec="seconds")
+    with closing(_connect(db_path)) as conn, conn:
+        conn.executemany(
+            "INSERT OR REPLACE INTO kodate_notifications VALUES (?, ?)", [(k, stamp) for k in keys],
         )

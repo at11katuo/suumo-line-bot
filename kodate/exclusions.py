@@ -9,12 +9,14 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass
-from typing import Callable, Iterable, Optional
+from typing import Callable, Iterable, Optional, Sequence
 
 from kodate.normalize import KodateListing
 
 MIN_FRONTAGE_M = 2.0     # 建築基準法43条: 敷地は道路に2m以上接する必要がある
 MIN_ROAD_WIDTH_M = 4.0   # 同42条: 4m未満の道路は建て替え時に後退が必要になりうる
+
+UNKNOWN_RIGHT = "土地権利が不明"
 
 
 @dataclass(frozen=True)
@@ -71,7 +73,7 @@ def check(listing: KodateListing) -> Findings:
     if re.search(r"借地|賃借|地上権", right):
         exclusions.append(Finding("借地権", right))
     elif not right:
-        flags.append(Finding("土地権利が不明", "土地の権利形態の記載なし"))
+        flags.append(Finding(UNKNOWN_RIGHT, "土地の権利形態の記載なし"))
     elif right != "所有権":
         flags.append(Finding("土地権利", right))
 
@@ -112,3 +114,20 @@ def _private_road(notes: list[str], road: list[str]) -> list[Finding]:
         if _PRIVATE_ROAD.search(c) and not re.search(r"私道(?:負担)?(?:面積)?:?(?:無|なし)", c)
     ]
     return _collect("私道", burden + mentioned, bool)
+
+
+def check_all(listings: Sequence[KodateListing]) -> Findings:
+    """同じ家の掲載をまとめて調べる。どれか1つにある記載は家全体のものとして扱う。"""
+    results = [check(x) for x in listings]
+    flags = _merge(f for r in results for f in r.flags)
+    if any(x.land_right for x in listings):
+        # 権利を書いていない掲載があっても、別の掲載に書かれていれば不明ではない
+        flags = tuple(f for f in flags if f.label != UNKNOWN_RIGHT)
+    return Findings(_merge(f for r in results for f in r.exclusions), flags)
+
+
+def _merge(findings: Iterable[Finding]) -> tuple[Finding, ...]:
+    evidence: dict[str, dict[str, None]] = {}
+    for f in findings:
+        evidence.setdefault(f.label, {})[f.evidence] = None
+    return tuple(Finding(label, " / ".join(texts)) for label, texts in evidence.items())

@@ -4,7 +4,9 @@ from dataclasses import replace
 
 import pytest
 
-from kodate.evaluator_kodate import evaluate, included_road_area
+from kodate.evaluator_kodate import (
+    evaluate, exit_balance_man, included_road_area, remaining_loan_ratio,
+)
 from kodate.land_price import CityLandPrices, LandPoint
 from kodate.normalize import KodateListing
 
@@ -27,7 +29,7 @@ HIGASHINAGANUMA = replace(YANOKUCHI, price_man=4980, land_area=66.17, oaza="東�
 
 
 def test_yanokuchi_passes():
-    e = evaluate(YANOKUCHI, INAGI)
+    e = evaluate([YANOKUCHI], INAGI)
     assert e.verdict == "pass" and e.fail_reasons == ()
     assert round(e.land_ratio, 2) == 0.70
     assert (e.land_value_min, e.land_value_max) == (3341, 3606)
@@ -35,23 +37,23 @@ def test_yanokuchi_passes():
 
 
 def test_higashinaganuma_fails():
-    e = evaluate(HIGASHINAGANUMA, INAGI)
+    e = evaluate([HIGASHINAGANUMA], INAGI)
     assert e.verdict == "fail" and round(e.land_ratio, 2) == 0.33
     assert len(e.fail_reasons) == 2
 
 
 def test_ratio_alone_rejects():
-    e = evaluate(replace(YANOKUCHI, price_man=5300, land_area=100.0), INAGI)
+    e = evaluate([replace(YANOKUCHI, price_man=5300, land_area=100.0)], INAGI)
     assert e.fail_reasons == ("土地値比率0.547 < 0.60",)
 
 
 def test_ratio_is_not_rounded_up_to_pass():
     # 0.5999 は表示上 0.60 でも不合格
-    assert evaluate(replace(YANOKUCHI, price_man=5000, land_area=103.43), INAGI).verdict == "fail"
+    assert evaluate([replace(YANOKUCHI, price_man=5000, land_area=103.43)], INAGI).verdict == "fail"
 
 
 def test_city_fallback_uses_city_minimum():
-    e = evaluate(replace(YANOKUCHI, oaza="長峰"), INAGI)
+    e = evaluate([replace(YANOKUCHI, oaza="長峰")], INAGI)
     assert e.price_min_per_sqm == 159000 and e.price_source == "city_fallback:稲城市(n=5)"
 
 
@@ -60,7 +62,7 @@ def test_city_fallback_uses_city_minimum():
     ({"price_man": 3999}, "範囲外"), ({"price_man": 5301}, "範囲外"), ({"land_area": 99.99}, "99.99㎡"),
 ])
 def test_missing_or_out_of_range_fails_with_reason(change, reason):
-    e = evaluate(replace(YANOKUCHI, **change), INAGI)
+    e = evaluate([replace(YANOKUCHI, **change)], INAGI)
     assert e.verdict == "fail" and any(reason in r for r in e.fail_reasons)
 
 
@@ -86,7 +88,52 @@ def test_included_road_area(road, remarks, expected):
 
 
 def test_road_part_is_subtracted():
-    e = evaluate(replace(YANOKUCHI, road_access="協定部分10m2含"), INAGI)
+    e = evaluate([replace(YANOKUCHI, road_access="協定部分10m2含")], INAGI)
     assert e.land_area_used == 105.21 and e.land_value_min == 3051
     assert e.area_note == "協定部分10m2含"
     assert e.verdict == "needs_check" and e.flags[0].label == "私道"
+
+
+# ---- 同じ家の掲載をまとめた判定 ----
+
+def test_any_ad_with_restriction_applies_to_whole_house():
+    plain = replace(YANOKUCHI, road_access="無")
+    flagged = replace(plain, remarks="その他制限事項: 地役権")
+    e = evaluate([plain, flagged, plain], INAGI)
+    assert e.verdict == "needs_check" and [f.label for f in e.flags] == ["高圧線・地役権"]
+    assert evaluate([plain, replace(plain, land_right="借地権")], INAGI).verdict == "fail"
+
+
+def test_cheapest_price_is_used():
+    ads = [replace(YANOKUCHI, price_man=5199), replace(YANOKUCHI, price_man=None), YANOKUCHI]
+    assert evaluate(ads, INAGI).price_man == 4790
+
+
+def test_road_area_is_not_double_counted_across_ads():
+    a = replace(YANOKUCHI, road_access="協定部分10m2含")
+    b = replace(YANOKUCHI, road_access="私道10.2m2含")
+    assert evaluate([a, b], INAGI).land_area_used == 105.01
+
+
+def test_right_missing_in_one_ad_is_not_unknown():
+    assert evaluate([YANOKUCHI, replace(YANOKUCHI, land_right=None)], INAGI).flags == ()
+    assert evaluate([replace(YANOKUCHI, land_right=None)], INAGI).verdict == "needs_check"
+
+
+def test_delisted_ad_still_provides_notes():
+    delisted = replace(YANOKUCHI, price_man=4000, remarks="その他制限事項: 地役権")
+    e = evaluate([YANOKUCHI], INAGI, notes=[YANOKUCHI, delisted])
+    assert e.price_man == 4790 and e.verdict == "needs_check"
+
+
+# ---- 20年後の概算 ----
+
+def test_remaining_loan_ratio():
+    assert remaining_loan_ratio(0.012) == pytest.approx(0.480, abs=1e-3)
+    assert remaining_loan_ratio(0.015) == pytest.approx(0.493, abs=1e-3)
+    assert remaining_loan_ratio(0.0) == pytest.approx(15 / 35)
+
+
+def test_exit_balance():
+    assert exit_balance_man(3341, 4790) == 868
+    assert exit_balance_man(1621, 4980) == -889

@@ -1,5 +1,5 @@
 """
-一覧の取得 → 正規化 → 絞り込み → 詳細ページの取得 → 判定、までを通しで行う。
+一覧の取得 → 正規化 → 絞り込み → 詳細ページの取得 → 1戸ごとの判定、までを通しで行う。
 
     python -m kodate.collect             # 保存しない。詳細ページは3件だけ試す
     python -m kodate.collect --write     # kodate.db に保存する。未取得の詳細をすべて取る
@@ -20,9 +20,12 @@ import requests
 
 from detail_fetcher import _build_label_map
 from kodate import store
-from kodate.evaluator_kodate import FAIL, Evaluation, evaluate
+from kodate.evaluator_kodate import FAIL, evaluate
+from kodate.exclusions import check
+from kodate.house import House, group_by_house
 from kodate.land_price import get_land_prices
 from kodate.normalize import KodateListing, add_detail, normalize_list_item
+from kodate.notify_kodate import build_house_text
 from kodate.suumo_kodate import CityResult, scrape_all
 from scraper import fetch_page
 
@@ -34,56 +37,65 @@ DRY_RUN_DETAILS = 3
 @dataclass(frozen=True)
 class Collected:
     city_results: list[CityResult]
-    listings: list[KodateListing]      # 一覧の全掲載
-    candidates: list[KodateListing]    # 一覧の値で条件を満たし、詳細も取得できた物件
-    pending: list[KodateListing]       # 一覧の値で条件を満たすが、詳細をまだ取れていない物件
-    evaluations: dict[str, Evaluation]  # url → 判定。pending は判定保留なので含まない
+    listings: list[KodateListing]   # 一覧の全掲載
+    houses: list[House]             # 判定した家（不合格も含む）
+    pending: list[KodateListing]    # 詳細ページをまだ取れておらず、判定を保留した掲載
 
 
 def collect(
     *, dry_run: bool = True, db_path: Optional[Path] = None,
     detail_interval_sec: float = DETAIL_INTERVAL_SEC,
 ) -> Collected:
-    prices = get_land_prices(dry_run=dry_run, db_path=db_path)
+    prices = {p.city_name: p for p in get_land_prices(dry_run=dry_run, db_path=db_path).values()}
     city_results = scrape_all()
     listings = [normalize_list_item(raw) for r in city_results for raw in r.listings]
     if not dry_run:
         store.save_list_items(listings, datetime.now(), db_path)
 
-    prices_by_city = {p.city_name: p for p in prices.values()}
-    # 毎回全件を判定し直すので、値下げや公示地価の更新で合格に変わった物件も拾える
-    evaluations = {x.url: evaluate(x, prices_by_city[x.city]) for x in listings}
-    matched = [x for x in listings if evaluations[x.url].verdict != FAIL]
     known = store.load_detailed(db_path)
     limit = DRY_RUN_DETAILS if dry_run else MAX_DETAILS_PER_RUN
-
-    candidates, pending, requested = [], [], 0
-    for listing in matched:
-        if listing.url in known:
-            candidates.append(_with_known_detail(listing, known[listing.url]))
+    detailed: dict[str, KodateListing] = {}
+    unread: set[str] = set()
+    requested = 0
+    for x in listings:
+        if x.url in known:
+            detailed[x.url] = _with_known_detail(x, known[x.url])
             continue
-        if requested >= limit:
-            pending.append(listing)
-            continue
-        if requested:
-            time.sleep(detail_interval_sec)
-        requested += 1
-        detailed = _fetch_detail(listing)
-        if detailed is None:
-            pending.append(listing)
+        if evaluate([x], prices[x.city]).verdict == FAIL:
+            continue   # 詳細ページを読んでも合格しない
+        result = None
+        if requested < limit:
+            if requested:
+                time.sleep(detail_interval_sec)
+            requested += 1
+            result = _fetch_detail(x)
+        if result is None:
+            unread.add(x.url)
             continue
         if not dry_run:
             # 途中で止まっても取得済みの分が残るよう、1件ごとに保存する
-            store.save_detail(detailed, datetime.now(), db_path)
-        candidates.append(detailed)
+            store.save_detail(result, datetime.now(), db_path)
+        detailed[x.url] = result
 
-    # 詳細ページの記載（道路部分の面積・権利・制限）を反映して判定し直す
-    evaluations.update({x.url: evaluate(x, prices_by_city[x.city]) for x in candidates})
-    for x in pending:
-        del evaluations[x.url]
+    # 掲載が終わったものも含め、同じ家について過去に読んだ記載はすべて根拠に使う
+    notes_by_house = group_by_house({**known, **detailed}.values())
+    houses, pending = [], []
+    for key, ads in group_by_house(listings).items():
+        notes = notes_by_house.get(key)
+        if notes is None and any(x.url in unread for x in ads):
+            pending += ads
+            continue
+        # 先頭の掲載のURLを通知に載せる。安い順、同額なら制限を詳しく書いている順にして、
+        # 要確認の根拠をリンク先で確かめられるようにする
+        ads = sorted(
+            (detailed.get(x.url, x) for x in ads),
+            key=lambda x: (x.price_man is None, x.price_man or 0,
+                           x.url not in detailed, -len(check(x).flags), x.url),
+        )
+        houses.append(House(key, tuple(ads), evaluate(ads, prices[ads[0].city], notes)))
     if not dry_run:
-        store.save_evaluations(evaluations.values(), datetime.now(), db_path)
-    return Collected(city_results, listings, candidates, pending, evaluations)
+        store.save_evaluations(houses, datetime.now(), db_path)
+    return Collected(city_results, listings, houses, pending)
 
 
 def _with_known_detail(listing: KodateListing, known: KodateListing) -> KodateListing:
@@ -114,21 +126,12 @@ def main() -> None:
     for r in result.city_results:
         for problem in r.problems:
             print(f"[警告] {r.city_name}: {problem}")
-    for x in result.candidates:
-        e = result.evaluations[x.url]
-        print(f"\n[{e.verdict}] {x.city}{x.oaza} {x.price_man}万円 土地{x.land_area}㎡ 築{x.built_ym}\n"
-              f"  {x.url}\n"
-              f"  土地値 {e.land_value_min}〜{e.land_value_max}万円 / 比率 {e.land_ratio:.2f} / {e.price_source}\n"
-              f"  {x.land_right} / 道路: {x.road_access}")
-        if e.area_note:
-            print(f"  面積から差し引き → {e.land_area_used}㎡（根拠: {e.area_note}）")
-        if e.fail_reasons:
-            print(f"  不合格: {'、'.join(e.fail_reasons)}")
-        for flag in e.flags:
-            print(f"  ⚠️ {flag.label}: {flag.evidence}")
-    verdicts = Counter(result.evaluations[x.url].verdict for x in result.candidates)
-    print(f"\n一覧{len(result.listings)}件 / 詳細取得済み{len(result.candidates)}件{dict(verdicts)} / "
-          f"詳細未取得{len(result.pending)}件" + ("" if args.write else "\n[dry_run] DBには保存していません"))
+    verdicts = Counter(h.evaluation.verdict for h in result.houses)
+    for house in result.houses:
+        if house.evaluation.verdict != FAIL:
+            print("\n" + build_house_text(house))
+    print(f"\n一覧{len(result.listings)}件 / {len(result.houses)}戸を判定 {dict(verdicts)} / "
+          f"判定保留{len(result.pending)}件" + ("" if args.write else "\n[dry_run] DBには保存していません"))
 
 
 if __name__ == "__main__":

@@ -137,50 +137,77 @@ def _collect(tmp_path, **kw):
     return cl.collect(db_path=tmp_path / "k.db", detail_interval_sec=0, **kw)
 
 
+def _verdicts(result):
+    return [h.evaluation.verdict for h in result.houses]
+
+
 def test_detail_opened_only_for_matching_and_only_once(world, tmp_path):
     world.raws = [_raw(1), _raw(2, land_area="66.17m2")]
     first = _collect(tmp_path, dry_run=False)
     world.raws = [_raw(1, price="4690万円")]
     second = _collect(tmp_path, dry_run=False)
     assert world.opened == ["https://suumo.jp/nc_1/"]
-    assert len(first.listings) == 2 and len(first.candidates) == 1
-    assert second.candidates[0].price_man == 4690 and second.candidates[0].land_right == "所有権"
+    assert _verdicts(first) == ["needs_check", "fail"]
+    [ad] = second.houses[0].ads
+    assert ad.price_man == 4690 and ad.land_right == "所有権"
 
 
 def test_dry_run_writes_nothing_and_limits_requests(world, tmp_path):
-    world.raws = [_raw(i) for i in range(5)]
+    world.raws = [_raw(i, building_area=f"{90 + i}m2") for i in range(5)]
     result = _collect(tmp_path)
     assert not (tmp_path / "k.db").exists()
-    assert len(world.opened) == len(result.candidates) == cl.DRY_RUN_DETAILS
+    assert len(world.opened) == len(result.houses) == cl.DRY_RUN_DETAILS
     assert len(result.pending) == 2
 
 
 @pytest.mark.parametrize("failure", [requests.ConnectionError("down"), {"関係ない表": "x"}])
-def test_failed_detail_is_retried_next_run(world, tmp_path, failure):
+def test_failed_detail_is_pending_then_retried(world, tmp_path, failure):
     world.detail = failure
-    assert len(_collect(tmp_path, dry_run=False).pending) == 1
+    first = _collect(tmp_path, dry_run=False)
+    assert len(first.pending) == 1 and first.houses == []
     world.detail = YANOKUCHI_LABELS
-    assert len(_collect(tmp_path, dry_run=False).candidates) == 1
+    assert _verdicts(_collect(tmp_path, dry_run=False)) == ["needs_check"]
 
 
 def test_road_area_found_in_detail_overrides_list_verdict(world, tmp_path):
     world.detail = {**YANOKUCHI_LABELS, "私道負担・道路ヒント": "協定部分20m2含"}
-    result = _collect(tmp_path, dry_run=False)
-    assert result.evaluations[URL].verdict == "fail"
+    assert _verdicts(_collect(tmp_path, dry_run=False)) == ["fail"]
     with sqlite3.connect(tmp_path / "k.db") as conn:
-        row = conn.execute("SELECT verdict, land_area_used, area_note, fail_reasons, price_source "
-                           "FROM kodate_evaluations").fetchone()
-    assert row == ("fail", 95.21, "協定部分20m2含",
+        row = conn.execute("SELECT house_key, verdict, land_area_used, area_note, fail_reasons, "
+                           "price_source FROM kodate_evaluations").fetchone()
+    assert row == ("稲城市|矢野口|115.21|93.21", "fail", 95.21, "協定部分20m2含",
                    '["土地95.21㎡ < 100㎡", "土地値比率0.576 < 0.60"]', "oaza:矢野口(n=1)")
-
-
-def test_pending_listing_is_not_evaluated(world, tmp_path):
-    world.detail = requests.ConnectionError("down")
-    assert _collect(tmp_path, dry_run=False).evaluations == {}
 
 
 def test_rejected_listing_is_reevaluated_after_price_drop(world, tmp_path):
     world.raws = [_raw(1, price="5790万円")]
-    assert _collect(tmp_path, dry_run=False).evaluations["https://suumo.jp/nc_1/"].verdict == "fail"
+    assert _verdicts(_collect(tmp_path, dry_run=False)) == ["fail"]
     world.raws = [_raw(1, price="4790万円")]
-    assert _collect(tmp_path, dry_run=False).evaluations["https://suumo.jp/nc_1/"].verdict == "needs_check"  # 風致地区
+    assert _verdicts(_collect(tmp_path, dry_run=False)) == ["needs_check"]  # 風致地区
+
+
+def test_same_house_is_grouped_with_cheapest_first(world, tmp_path):
+    world.raws = [_raw(1, price="5199万円"), _raw(2, price="4999万円"), _raw(3, price="5400万円"),
+                  _raw(4, building_area="100m2")]
+    result = _collect(tmp_path, dry_run=False)
+    assert [[a.price_man for a in h.ads] for h in result.houses] == [[4999, 5199, 5400], [4790]]
+
+
+def test_restriction_survives_after_the_ad_is_delisted(world, tmp_path):
+    world.raws = [_raw(1)]
+    _collect(tmp_path, dry_run=False)          # 風致地区を書いていた掲載
+    world.raws = [_raw(2)]
+    world.detail = {**YANOKUCHI_LABELS, "その他制限事項": "-"}
+    [house] = _collect(tmp_path, dry_run=False).houses
+    assert len(house.ads) == 1 and house.evaluation.flags[0].label == "風致地区"
+
+
+def test_ad_with_evidence_is_linked_when_prices_are_equal(world, tmp_path):
+    plain = {**YANOKUCHI_LABELS, "その他制限事項": "-"}
+    world.raws = [_raw(1)]
+    world.detail = plain
+    _collect(tmp_path, dry_run=False)
+    world.raws = [_raw(1), _raw(2)]
+    world.detail = YANOKUCHI_LABELS
+    [house] = _collect(tmp_path, dry_run=False).houses
+    assert house.ads[0].url == "https://suumo.jp/nc_2/"
