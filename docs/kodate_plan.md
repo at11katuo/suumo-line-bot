@@ -56,4 +56,5 @@ STEP1〜7は仕様書の順。各STEPでテストを書き、実データで完�
 
 - [x] STEP0 調査
 - [x] STEP1 地価データの取得（`python -m kodate.land_price`。矢野口の最低 29.0万円/㎡ を実データで確認）
-- [ ] STEP2 スクレイピング
+- [x] STEP2 スクレイピング（`python -m kodate.suumo_kodate`。3市とも総件数表示と取得件数の一致を実データで確認）
+- [ ] STEP3 正規化（詳細ページの取得を含む）
