@@ -2,6 +2,7 @@ name: 中古戸建チェック
 
 # マンションbot（scrape.yml）とはDBもキャッシュキーも分けている。
 # schedule と workflow_dispatch は、このファイルが既定ブランチ（master）に入るまで動かない。
+# 作業ブランチで試すときは、一時的に push トリガー（branches と paths で限定）を足す。
 
 on:
   schedule:
@@ -13,10 +14,6 @@ on:
         description: "LINEに送る（オフなら表示だけ）"
         type: boolean
         default: false
-  # 作業ブランチでの実機確認用。このファイルを変更したpushでだけ動く。確認後に外す。
-  push:
-    branches: ["claude/epic-maxwell-h5jbye"]
-    paths: [".github/workflows/kodate.yml"]
 
 permissions:
   contents: read
