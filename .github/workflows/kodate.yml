@@ -14,10 +14,6 @@ on:
         description: "LINEに送る（オフなら表示だけ）"
         type: boolean
         default: false
-  # 【一時的】再送テスト用。確認後に外す。
-  push:
-    branches: ["claude/epic-maxwell-h5jbye"]
-    paths: [".github/workflows/kodate.yml"]
 
 permissions:
   contents: read
@@ -49,16 +45,6 @@ jobs:
             data_kodate.csv
           key: kodate-db-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: kodate-db-
-
-      - name: 【一時的】通知済みの記録を消す（再送テスト）
-        if: github.event_name == 'push'
-        run: |
-          python - <<'PY'
-          import os, sqlite3
-          if os.path.exists("kodate.db"):
-              with sqlite3.connect("kodate.db") as conn:
-                  print("通知済みの記録を消去:", conn.execute("DELETE FROM kodate_notifications").rowcount)
-          PY
 
       - name: 取得・判定・通知
         env:
