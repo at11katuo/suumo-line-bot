@@ -59,8 +59,9 @@ def _connect(db_path: Optional[Path]) -> sqlite3.Connection:
             price_min_per_sqm INTEGER,   -- 円/㎡
             price_max_per_sqm INTEGER,
             price_source      TEXT,      -- 'oaza:矢野口(n=4)' / 'city_fallback:稲城市(n=26)'
-            verdict           TEXT,      -- 'pass' / 'fail'
+            verdict           TEXT,      -- 'pass' / 'needs_check' / 'fail'
             fail_reasons      TEXT,      -- JSON配列
+            flags             TEXT,      -- JSON配列。{label, evidence}
             evaluated_at      TEXT
         )
     """)
@@ -119,7 +120,9 @@ def save_evaluations(
     stamp = now.isoformat(timespec="seconds")
     rows = []
     for e in evaluations:
-        values = {**asdict(e), "fail_reasons": json.dumps(e.fail_reasons, ensure_ascii=False)}
+        values = asdict(e)
+        for column in ("fail_reasons", "flags"):
+            values[column] = json.dumps(values[column], ensure_ascii=False)
         rows.append((*(values[c] for c in columns), stamp))
     with closing(_connect(db_path)) as conn, conn:
         conn.executemany(

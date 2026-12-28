@@ -1,4 +1,4 @@
-"""土地値の算定と、数値で決まる条件の判定。"""
+"""土地値の算定と合否判定。"""
 
 from __future__ import annotations
 
@@ -8,10 +8,12 @@ from dataclasses import dataclass
 from typing import Optional
 
 from kodate.config import MIN_LAND_AREA_SQM, MIN_LAND_RATIO, PRICE_MAX_MAN, PRICE_MIN_MAN
+from kodate.exclusions import Finding, check
 from kodate.land_price import CityLandPrices
 from kodate.normalize import KodateListing
 
 PASS = "pass"
+NEEDS_CHECK = "needs_check"   # 条件は満たすが、人間の確認が要る
 FAIL = "fail"
 
 # 「道路提供部分31.77平米が含まれます」「協定部分40.59m2含」のように、表示面積に
@@ -37,6 +39,7 @@ class Evaluation:
     price_source: str
     verdict: str
     fail_reasons: tuple[str, ...]
+    flags: tuple[Finding, ...]           # 要確認の理由と根拠の原文
 
 
 def included_road_area(listing: KodateListing) -> tuple[float, Optional[str]]:
@@ -54,10 +57,10 @@ def included_road_area(listing: KodateListing) -> tuple[float, Optional[str]]:
 
 def evaluate(listing: KodateListing, prices: CityLandPrices) -> Evaluation:
     """
-    土地値を計算し、価格帯・土地面積・土地値比率の3条件を判定する。
+    土地値を計算し、価格帯・土地面積・土地値比率の3条件と除外条件を判定する。
 
-    詳細ページを読む前の物件にも使える（道路部分の記載がないものとして計算する）。
-    差し引きは面積を減らす方向だけなので、その時点で不合格なら読んでも合格しない。
+    詳細ページを読む前の物件にも使える。詳細ページの記載は面積の差し引きか除外に
+    しか働かないので、その時点で不合格なら読んでも合格しない。
     """
     unit = prices.lookup(listing.oaza)
     road_area, note = included_road_area(listing)
@@ -83,6 +86,10 @@ def evaluate(listing: KodateListing, prices: CityLandPrices) -> Evaluation:
             if ratio < MIN_LAND_RATIO:
                 reasons.append(f"土地値比率{ratio:.3f} < {MIN_LAND_RATIO:.2f}")
 
+    findings = check(listing)
+    reasons += [f"{x.label}（{x.evidence}）" for x in findings.exclusions]
+    verdict = FAIL if reasons else NEEDS_CHECK if findings.flags else PASS
+
     return Evaluation(
         url=listing.url,
         land_area_used=area,
@@ -93,6 +100,7 @@ def evaluate(listing: KodateListing, prices: CityLandPrices) -> Evaluation:
         price_min_per_sqm=unit.min_per_sqm,
         price_max_per_sqm=unit.max_per_sqm,
         price_source=unit.source,
-        verdict=FAIL if reasons else PASS,
+        verdict=verdict,
         fail_reasons=tuple(reasons),
+        flags=findings.flags,
     )

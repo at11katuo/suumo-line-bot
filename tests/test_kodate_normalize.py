@@ -183,4 +183,4 @@ def test_rejected_listing_is_reevaluated_after_price_drop(world, tmp_path):
     world.raws = [_raw(1, price="5790万円")]
     assert _collect(tmp_path, dry_run=False).evaluations["https://suumo.jp/nc_1/"].verdict == "fail"
     world.raws = [_raw(1, price="4790万円")]
-    assert _collect(tmp_path, dry_run=False).evaluations["https://suumo.jp/nc_1/"].verdict == "pass"
+    assert _collect(tmp_path, dry_run=False).evaluations["https://suumo.jp/nc_1/"].verdict == "needs_check"  # 風致地区

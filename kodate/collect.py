@@ -1,5 +1,5 @@
 """
-一覧の取得 → 正規化 → 絞り込み → 詳細ページの取得 → 土地値の判定、までを通しで行う。
+一覧の取得 → 正規化 → 絞り込み → 詳細ページの取得 → 判定、までを通しで行う。
 
     python -m kodate.collect             # 保存しない。詳細ページは3件だけ試す
     python -m kodate.collect --write     # kodate.db に保存する。未取得の詳細をすべて取る
@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import logging
 import time
+from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -19,7 +20,7 @@ import requests
 
 from detail_fetcher import _build_label_map
 from kodate import store
-from kodate.evaluator_kodate import PASS, Evaluation, evaluate
+from kodate.evaluator_kodate import FAIL, Evaluation, evaluate
 from kodate.land_price import get_land_prices
 from kodate.normalize import KodateListing, add_detail, normalize_list_item
 from kodate.suumo_kodate import CityResult, scrape_all
@@ -52,7 +53,7 @@ def collect(
     prices_by_city = {p.city_name: p for p in prices.values()}
     # 毎回全件を判定し直すので、値下げや公示地価の更新で合格に変わった物件も拾える
     evaluations = {x.url: evaluate(x, prices_by_city[x.city]) for x in listings}
-    matched = [x for x in listings if evaluations[x.url].verdict == PASS]
+    matched = [x for x in listings if evaluations[x.url].verdict != FAIL]
     known = store.load_detailed(db_path)
     limit = DRY_RUN_DETAILS if dry_run else MAX_DETAILS_PER_RUN
 
@@ -76,7 +77,7 @@ def collect(
             store.save_detail(detailed, datetime.now(), db_path)
         candidates.append(detailed)
 
-    # 詳細ページの記載（道路部分の面積）を反映して判定し直す
+    # 詳細ページの記載（道路部分の面積・権利・制限）を反映して判定し直す
     evaluations.update({x.url: evaluate(x, prices_by_city[x.city]) for x in candidates})
     for x in pending:
         del evaluations[x.url]
@@ -123,8 +124,10 @@ def main() -> None:
             print(f"  面積から差し引き → {e.land_area_used}㎡（根拠: {e.area_note}）")
         if e.fail_reasons:
             print(f"  不合格: {'、'.join(e.fail_reasons)}")
-    passed = sum(result.evaluations[x.url].verdict == PASS for x in result.candidates)
-    print(f"\n一覧{len(result.listings)}件 / 詳細取得済み{len(result.candidates)}件（うち合格{passed}件） / "
+        for flag in e.flags:
+            print(f"  ⚠️ {flag.label}: {flag.evidence}")
+    verdicts = Counter(result.evaluations[x.url].verdict for x in result.candidates)
+    print(f"\n一覧{len(result.listings)}件 / 詳細取得済み{len(result.candidates)}件{dict(verdicts)} / "
           f"詳細未取得{len(result.pending)}件" + ("" if args.write else "\n[dry_run] DBには保存していません"))
 
 

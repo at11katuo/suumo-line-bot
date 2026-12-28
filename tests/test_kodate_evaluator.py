@@ -21,7 +21,7 @@ INAGI = CityLandPrices("13225", "稲城市", 2026, (
 YANOKUCHI = KodateListing(
     url="u", name=None, price_man=4790, land_area=115.21, building_area=93.21,
     built_ym="2023-08", address="東京都稲城市矢野口", city="稲城市", oaza="矢野口",
-    station=None, walk_min=10,
+    station=None, walk_min=10, land_right="所有権",
 )
 HIGASHINAGANUMA = replace(YANOKUCHI, price_man=4980, land_area=66.17, oaza="東長沼")
 
@@ -88,4 +88,5 @@ def test_included_road_area(road, remarks, expected):
 def test_road_part_is_subtracted():
     e = evaluate(replace(YANOKUCHI, road_access="協定部分10m2含"), INAGI)
     assert e.land_area_used == 105.21 and e.land_value_min == 3051
-    assert e.area_note == "協定部分10m2含" and e.verdict == "pass"
+    assert e.area_note == "協定部分10m2含"
+    assert e.verdict == "needs_check" and e.flags[0].label == "私道"
