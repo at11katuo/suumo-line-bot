@@ -23,7 +23,9 @@ TARGET_CITIES: dict[str, str] = {code: city.name for code, city in CITIES.items(
 
 # マンションbotの evaluations.db とは分ける。actions/cache は最後に保存した
 # 実行の内容しか引き継がないため、共有すると片方の更新が消えうる。
-DB_PATH = Path(__file__).resolve().parent.parent / "kodate.db"
+_ROOT = Path(__file__).resolve().parent.parent
+DB_PATH = _ROOT / "kodate.db"
+CSV_PATH = _ROOT / "data_kodate.csv"   # 直近の一覧（画面の文字列のまま）
 
 # 合格条件（仕様書 第2章・第9章）
 PRICE_MIN_MAN = 4_000

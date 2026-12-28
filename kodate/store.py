@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import sqlite3
 from contextlib import closing
@@ -10,10 +11,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Iterable, Optional
 
-from kodate.config import DB_PATH
+from kodate.config import CSV_PATH, DB_PATH
 from kodate.evaluator_kodate import Evaluation
 from kodate.house import House
 from kodate.normalize import KodateListing
+from kodate.suumo_kodate import CityResult, RawListing
 
 DETAIL_COLUMNS = ("structure", "bcr", "far", "zoning", "land_right", "road_access", "remarks")
 _LIST_COLUMNS = tuple(
@@ -78,6 +80,17 @@ def _connect(db_path: Optional[Path]) -> sqlite3.Connection:
         )
     """)
     return conn
+
+
+def save_csv(city_results: Iterable[CityResult], csv_path: Optional[Path] = None) -> None:
+    """取得した一覧を画面の文字列のまま保存する。書き終えてから置き換えるので途中で壊れない。"""
+    path = csv_path or CSV_PATH
+    temporary = path.with_name(path.name + ".tmp")
+    with temporary.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=[x.name for x in fields(RawListing)])
+        writer.writeheader()
+        writer.writerows(asdict(x) for r in city_results for x in r.listings)
+    temporary.replace(path)
 
 
 def save_list_items(

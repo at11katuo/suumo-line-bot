@@ -43,14 +43,20 @@ class Collected:
 
 
 def collect(
-    *, dry_run: bool = True, db_path: Optional[Path] = None,
+    *, dry_run: bool = True, db_path: Optional[Path] = None, csv_path: Optional[Path] = None,
     detail_interval_sec: float = DETAIL_INTERVAL_SEC,
 ) -> Collected:
-    prices = {p.city_name: p for p in get_land_prices(dry_run=dry_run, db_path=db_path).values()}
     city_results = scrape_all()
+    if not any(r.listings for r in city_results):
+        raise RuntimeError("SUUMOの一覧を1件も取得できませんでした（前回のデータは上書きしません）")
+    if not dry_run:
+        # 後の処理（地価の取得・詳細ページ・判定）が失敗しても取得した一覧を失わないよう、
+        # 何よりも先に保存する。順序を変えないこと。
+        store.save_csv(city_results, csv_path)
     listings = [normalize_list_item(raw) for r in city_results for raw in r.listings]
     if not dry_run:
         store.save_list_items(listings, datetime.now(), db_path)
+    prices = {p.city_name: p for p in get_land_prices(dry_run=dry_run, db_path=db_path).values()}
 
     known = store.load_detailed(db_path)
     limit = DRY_RUN_DETAILS if dry_run else MAX_DETAILS_PER_RUN

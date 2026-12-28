@@ -134,7 +134,7 @@ def _raw(i, **kw):
 
 
 def _collect(tmp_path, **kw):
-    return cl.collect(db_path=tmp_path / "k.db", detail_interval_sec=0, **kw)
+    return cl.collect(db_path=tmp_path / "k.db", csv_path=tmp_path / "k.csv", detail_interval_sec=0, **kw)
 
 
 def _verdicts(result):
@@ -155,7 +155,7 @@ def test_detail_opened_only_for_matching_and_only_once(world, tmp_path):
 def test_dry_run_writes_nothing_and_limits_requests(world, tmp_path):
     world.raws = [_raw(i, building_area=f"{90 + i}m2") for i in range(5)]
     result = _collect(tmp_path)
-    assert not (tmp_path / "k.db").exists()
+    assert list(tmp_path.iterdir()) == []
     assert len(world.opened) == len(result.houses) == cl.DRY_RUN_DETAILS
     assert len(result.pending) == 2
 
