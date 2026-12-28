@@ -11,6 +11,7 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Callable, Iterable, Optional, Sequence
 
+from kodate.config import FAR_WALK_MIN
 from kodate.normalize import KodateListing
 
 MIN_FRONTAGE_M = 2.0     # 建築基準法43条: 敷地は道路に2m以上接する必要がある
@@ -123,7 +124,21 @@ def check_all(listings: Sequence[KodateListing]) -> Findings:
     if any(x.land_right for x in listings):
         # 権利を書いていない掲載があっても、別の掲載に書かれていれば不明ではない
         flags = tuple(f for f in flags if f.label != UNKNOWN_RIGHT)
+    flags += _far_from_station(listings)
     return Findings(_merge(f for r in results for f in r.exclusions), flags)
+
+
+def _far_from_station(listings: Sequence[KodateListing]) -> tuple[Finding, ...]:
+    """
+    どの掲載を見ても、徒歩20分未満で行ける駅がない家に立てる。
+
+    会社によって載せる駅が違うので、他のフラグと違い「1つでも当てはまれば」ではなく
+    最も近い駅で判断する。駅の記載がまったくなければ立てない。
+    """
+    stations = list(dict.fromkeys(x.station for x in listings if x.station))
+    if not stations or any(x.walk_min is not None and x.walk_min < FAR_WALK_MIN for x in listings):
+        return ()
+    return (Finding("駅から遠い", " / ".join(stations)),)
 
 
 def _merge(findings: Iterable[Finding]) -> tuple[Finding, ...]:

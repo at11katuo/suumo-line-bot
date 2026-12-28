@@ -5,7 +5,7 @@ from dataclasses import replace
 import pytest
 
 from kodate.evaluator_kodate import evaluate
-from kodate.exclusions import check
+from kodate.exclusions import check, check_all
 from kodate.land_price import CityLandPrices, LandPoint
 from kodate.normalize import KodateListing
 
@@ -108,3 +108,28 @@ def test_road(road, expected):
 def test_private_road_in_remarks():
     assert _flags(remarks="その他制限事項: 一部協定通路") == {"私道": "一部協定通路"}
     assert _flags(remarks="その他制限事項: 私道負担無") == {}
+
+
+WALK_16 = ("西武多摩川線「多磨」徒歩16分", 16)
+WALK_19 = ("京王線「東府中」徒歩19分", 19)
+WALK_20 = ("京王線「東府中」徒歩20分", 20)
+BUS = ("ＪＲ中央線「武蔵小金井」バス13分停歩3分", None)
+
+
+@pytest.mark.parametrize("ads, expected", [
+    ([WALK_19], None),
+    ([WALK_20], WALK_20[0]),
+    ([BUS], BUS[0]),
+    ([BUS, WALK_20, BUS], f"{BUS[0]} / {WALK_20[0]}"),
+    ([BUS, WALK_16], None),          # 別の会社の掲載に、歩ける駅が載っている
+    ([(None, None)], None),
+])
+def test_far_from_station(ads, expected):
+    listings = [replace(BASE, station=s, walk_min=w) for s, w in ads]
+    flags = {f.label: f.evidence for f in check_all(listings).flags}
+    assert flags.get("駅から遠い") == expected
+
+
+def test_far_from_station_makes_pass_needs_check():
+    x = replace(BASE, station=WALK_20[0], walk_min=20)
+    assert evaluate([x], PRICES).verdict == "needs_check"
