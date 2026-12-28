@@ -133,3 +133,20 @@ def test_far_from_station(ads, expected):
 def test_far_from_station_makes_pass_needs_check():
     x = replace(BASE, station=WALK_20[0], walk_min=20)
     assert evaluate([x], PRICES).verdict == "needs_check"
+
+
+@pytest.mark.parametrize("built, expected", [
+    (["1981-12"], "1981年12月築"),
+    (["1982-01"], None),
+    (["2010-04", "1965-01"], "1965年1月築"),   # 掲載で食い違うときは古いほうを確認させる
+    ([None], None),
+])
+def test_old_quake_standard(built, expected):
+    flags = {f.label: f.evidence for f in check_all([replace(BASE, built_ym=b) for b in built]).flags}
+    evidence = flags.get("1981年以前の築")
+    assert evidence is None if expected is None else evidence.startswith(expected + "。")
+
+
+def test_old_quake_standard_makes_pass_needs_check():
+    assert evaluate([BASE], PRICES).verdict == "pass"
+    assert evaluate([replace(BASE, built_ym="1981-12")], PRICES).verdict == "needs_check"

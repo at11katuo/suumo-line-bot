@@ -11,7 +11,7 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Callable, Iterable, Optional, Sequence
 
-from kodate.config import FAR_WALK_MIN
+from kodate.config import FAR_WALK_MIN, OLD_QUAKE_LAST_YM
 from kodate.normalize import KodateListing
 
 MIN_FRONTAGE_M = 2.0     # 建築基準法43条: 敷地は道路に2m以上接する必要がある
@@ -124,7 +124,7 @@ def check_all(listings: Sequence[KodateListing]) -> Findings:
     if any(x.land_right for x in listings):
         # 権利を書いていない掲載があっても、別の掲載に書かれていれば不明ではない
         flags = tuple(f for f in flags if f.label != UNKNOWN_RIGHT)
-    flags += _far_from_station(listings)
+    flags += _far_from_station(listings) + _old_quake_standard(listings)
     return Findings(_merge(f for r in results for f in r.exclusions), flags)
 
 
@@ -139,6 +139,19 @@ def _far_from_station(listings: Sequence[KodateListing]) -> tuple[Finding, ...]:
     if not stations or any(x.walk_min is not None and x.walk_min < FAR_WALK_MIN for x in listings):
         return ()
     return (Finding("駅から遠い", " / ".join(stations)),)
+
+
+def _old_quake_standard(listings: Sequence[KodateListing]) -> tuple[Finding, ...]:
+    """
+    1981年以前の築と書いた掲載が1つでもあれば立てる。築年月の記載がなければ立てない。
+
+    掲載の築年月は登記上の日付と違うことがあるので、最終確認は登記簿で行う。
+    """
+    old = sorted({x.built_ym for x in listings if x.built_ym and x.built_ym <= OLD_QUAKE_LAST_YM})
+    if not old:
+        return ()
+    built = " / ".join(f"{int(ym[:4])}年{int(ym[5:])}月築" for ym in old)
+    return (Finding("1981年以前の築", f"{built}。住宅ローン控除には耐震基準の証明が必要（築年は登記で確認）"),)
 
 
 def _merge(findings: Iterable[Finding]) -> tuple[Finding, ...]:
